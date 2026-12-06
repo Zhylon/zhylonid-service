@@ -9,7 +9,7 @@ use Zhylon\ZhylonIdService\Data\OrganizationSyncReport;
 use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
 
 /**
- * Organizations owned by ZhylonID (DECISION-018). Contract: zhylon-id docs/internal-api-organizations.md.
+ * Organizations owned by ZhylonID.
  *
  * Organizations are referenced by uuid, never by name or hash ID. Personal organizations never
  * appear here; use ZhylonIdUser::$personalOrgUuid / $personalOrgSlug.
@@ -43,7 +43,7 @@ interface ZhylonIdOrganizationsContract
     /**
      * The owner and all members of an organization. All pages are fetched.
      *
-     * Do not rely on a cached member list alone to revoke access (DECISION-020).
+     * Do not rely on a cached member list alone to revoke access.
      *
      * @throws ZhylonIdUnavailableException ZhylonID gave no trustworthy answer (on_failure=block).
      * @throws \InvalidArgumentException The uuid is not a uuid.

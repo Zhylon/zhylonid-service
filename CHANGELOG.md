@@ -5,9 +5,42 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/), versioni
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-05
+
+Registration from an app's own sign-up form, email verification reports and account activation.
+No breaking changes. Needs a ZhylonID release with `POST /api/internals/users`, the
+`email-verification` and `activation` endpoints and the `activated` field; with an older ZhylonID
+the new methods fail as `unexpected_status` (404) and `activated` is `null`.
+
+### Added
+- `ZhylonIdRegistrationContract`, implemented by `ZhylonIdManager` and bound to the same instance
+  (also on the facade). A separate interface, so existing implementations and test doubles keep working:
+  - `registerUser($name, $email)`: returns `RegistrationResult` (`status`, `created`, `user`,
+    `hasUser()`, `requiresLogin()`) with enum `RegistrationStatus` (`Created`, `Existing`,
+    `RequiresLogin`). `RequiresLogin` carries no user. Parsed strictly (status, `created` flag and
+    HTTP status must match). 409 `email_unavailable` → `EmailUnavailableException`, 422 →
+    `InvalidArgumentException` with the error codes only.
+  - `markEmailVerified($zhylonId)`: returns `VerificationReportStatus` (`Verified`,
+    `AlreadyVerified`, `Restored`) or `null` for an unknown user; 410 `user_deleted` →
+    `ZhylonIdUserDeletedException`.
+  - `requestActivation($zhylonId)`: returns `ActivationRequestStatus` (`Sent`, `AlreadyActivated`)
+    or `null` for an unknown user.
+  - All three always fail closed (`ZhylonIdUnavailableException`), regardless of `on_failure`.
+- `ZhylonIdUser::$activated` (`?bool`, `null` when ZhylonID does not send it), filled from lookup,
+  `getUser()`, registration and GitHub resolve.
+- Command `zhylon-id:push-verifications {--dry-run}`: reports verified local users that were not
+  reported yet and marks them after ZhylonID confirmed. Config `verification.verified_column`
+  (default `email_verified_at`) and `verification.reported_column` (required, no default).
+- `zhylon-id:sync-users`: optional `sync.org_column` and `sync.activated_column` (off by default).
+  When set, created users get the personal organization uuid and activation state, and users that
+  already have a `zhylon_id` are refreshed via `getUser()`. New option `--no-refresh`.
+
+### Changed
+- Docblocks, README and UPGRADE no longer point to internal ZhylonID documents.
+
 ## [2.2.0] - 2026-11-28
 
-"Sign in with GitHub" for apps with their own registration (DECISION-038). No breaking changes.
+"Sign in with GitHub" for apps with their own registration. No breaking changes.
 Needs a ZhylonID release with `POST /api/internals/users/github/resolve`; with an older ZhylonID
 the call fails as `unexpected_status` (404).
 
@@ -27,7 +60,7 @@ the call fails as `unexpected_status` (404).
 
 ## [2.1.0] - 2026-11-22
 
-Organizations owned by ZhylonID (DECISION-018) and their slugs (DECISION-034). No breaking changes.
+Organizations owned by ZhylonID and their slugs. No breaking changes.
 Needs a ZhylonID release with the internal organization endpoints, `personal_org_uuid` and slugs;
 with an older ZhylonID the new user fields are `null` and the organization methods fail as `unexpected_status`.
 
@@ -43,7 +76,7 @@ with an older ZhylonID the new user fields are `null` and the organization metho
     defaults to `zhylonid-service.sync.provider`.
 - Data objects `ZhylonIdOrganization` (with `slug`), `OrganizationMember`, `OrganizationSyncReport`,
   `OrganizationSyncResult`, `OrganizationSyncMemberResult` and enum `OrganizationSyncStatus`.
-- `ZhylonIdUser::$personalOrgUuid`: uuid of the user's personal organization (DECISION-033), stable for
+- `ZhylonIdUser::$personalOrgUuid`: uuid of the user's personal organization, stable for
   the life of the user. Store it as `zhylon_org_id`.
 - `ZhylonIdUser::$personalOrgSlug`: slug of the personal organization.
 - Both are `null` if ZhylonID does not send them yet or sends an invalid value, and are the last
@@ -53,7 +86,7 @@ with an older ZhylonID the new user fields are `null` and the organization metho
 ## [2.0.0] - 2026-10-25
 
 ZhylonID unavailability is no longer reported as "user does not exist". The package now
-decides this consistently for all apps (DECISION-011). See [UPGRADE.md](UPGRADE.md).
+decides this consistently for all apps. See [UPGRADE.md](UPGRADE.md).
 
 ### Breaking
 - `userExists()`, `findUserByEmail()`, `getUser()`, `changeEmail()` and `getSyncUsers()` throw
@@ -86,8 +119,8 @@ decides this consistently for all apps (DECISION-011). See [UPGRADE.md](UPGRADE.
   `not_found`). A non-boolean `email_verified` counts as an invalid response, never as verified.
 - `changeEmail(string $zhylonId, string $newEmail): EmailChangeResult` with status
   `pending_verification`, `email_taken` or `unavailable` (allow mode only). Talks to
-  `PATCH /api/internals/users/{zhylon_id}/email` (ZhylonID DECISION-017,
-  `docs/internal-api-email.md`). Requires a ZhylonID release that includes this endpoint.
+  `PATCH /api/internals/users/{zhylon_id}/email`.
+  Requires a ZhylonID release that includes this endpoint.
 - Failure reason `rate_limited` (HTTP 429) with `ZhylonIdUnavailableException::$retryAfter`
   from the `Retry-After` header.
 - `zhylon-id:sync-users --dry-run`: lists accounts that would be created and conflicts,

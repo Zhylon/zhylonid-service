@@ -1,9 +1,45 @@
 # Upgrade Guide
 
+## 2.2 → 2.3
+
+No breaking changes. Existing calls, return types and test doubles keep working.
+
+```bash
+composer require zhylon/zhylonid-service:^2.3
+```
+
+**Order:** deploy a ZhylonID release with `POST /api/internals/users`,
+`POST /api/internals/users/{zhylon_id}/email-verification`,
+`POST /api/internals/users/{zhylon_id}/activation` and the `activated` field first. Against an
+older ZhylonID the new methods fail with `unexpected_status` (404) and `activated` is `null`.
+
+### Checklist for apps with their own registration form
+
+- [ ] **Registration:** call `registerUser($name, $email)` in the same step as the local user,
+      instead of `userExists()` + `getSyncUsers()`. Handle all three statuses: `Created` and
+      `Existing` → create the local user with `zhylon_id` (and `zhylon_org_id`); `RequiresLogin` →
+      no local user, redirect to the ZhylonID login with `login_hint`. Catch
+      `ZhylonIdUnavailableException` and `EmailUnavailableException` and stop the registration.
+      `registerUser()` ignores `on_failure=allow` on purpose.
+- [ ] **Login:** look the user up (`findUserByEmail()`) before checking the local password. If
+      `activated` is `true`, redirect to the ZhylonID login and skip the local password. Store the
+      state locally (e.g. `zhylon_activated`) as fallback for outages.
+- [ ] **Verification:** after the owner verified the address in the app, call
+      `markEmailVerified($user->zhylon_id)`.
+- [ ] **Nightly push:** add a nullable `zhylon_verification_reported_at` column, set
+      `ZHYLONID_SERVICE_REPORTED_COLUMN=zhylon_verification_reported_at` and schedule
+      `zhylon-id:push-verifications` daily. Run it once by hand after the upgrade, so all
+      verifications from before reach ZhylonID: ZhylonID may remove users that stay unverified.
+- [ ] **Activation (optional):** offer "Activate your ZhylonID account" for users that are not
+      activated, via `requestActivation($user->zhylon_id)`.
+- [ ] **Sync columns (optional):** set `ZHYLONID_SERVICE_ORG_COLUMN` and/or
+      `ZHYLONID_SERVICE_ACTIVATED_COLUMN`; `zhylon-id:sync-users` then also fills them for existing
+      users. Both are off by default.
+
 ## 1.x → 2.0
 
 v2 stops apps from quietly registering users or changing emails while ZhylonID is
-unreachable. The package now decides this for every app (DECISION-011). Default: **block**.
+unreachable. The package now decides this for every app. Default: **block**.
 
 ```bash
 composer require zhylon/zhylonid-service:^2.0
@@ -53,7 +89,7 @@ try {
 - [ ] A 429 throws `ZhylonIdUnavailableException` with reason `rate_limited`: show
       "Too many attempts, please try again later" (`$e->retryAfter` has the seconds).
 - [ ] Requires a ZhylonID release with `PATCH /api/internals/users/{zhylon_id}/email`
-      (DECISION-017). Against an older ZhylonID, `changeEmail()` fails with
+      Against an older ZhylonID, `changeEmail()` fails with
       `unexpected_status` (404). Deploy ZhylonID first, then the apps.
 
 #### 3. Read-only email for users with a `zhylon_id`

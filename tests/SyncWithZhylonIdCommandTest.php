@@ -156,3 +156,128 @@ it('does not link a user when the server omits the created flag', function () {
 
     expect(zhylonIds()['new@example.com'])->toBeNull();
 });
+
+describe('organization and activation columns', function () {
+    beforeEach(function () {
+        Schema::table('users', function (Blueprint $table) {
+            $table->uuid('zhylon_org_id')->nullable();
+            $table->boolean('zhylon_activated')->nullable();
+        });
+        config([
+            'zhylonid-service.sync.org_column'       => 'zhylon_org_id',
+            'zhylonid-service.sync.activated_column' => 'zhylon_activated',
+        ]);
+    });
+
+    function fakeZhylonIdWithColumns(mixed $show): void
+    {
+        Http::fake(fakeToken() + [
+            ZHYLON_LOOKUP_URL => fn (Request $request) => 'taken@example.com' === $request['data']['attributes']['email']
+                ? lookupFound('taken@example.com', false)
+                : lookupNotFound(),
+            ZHYLON_SYNC_URL => fn (Request $request) => Http::response(
+                collect($request['users'])->map(fn ($u) => [
+                    'id'                => 'zid_new',
+                    'name'              => $u['name'],
+                    'email'             => $u['email'],
+                    'created'           => true,
+                    'activated'         => false,
+                    'personal_org_uuid' => '11111111-1111-4111-8111-111111111111',
+                ])->values()->all(),
+                200,
+            ),
+            'id.zhylon.test/api/internals/users/*' => $show,
+        ]);
+    }
+
+    function knownUserBody(bool $activated): array
+    {
+        $body = zhylonUserBody('linked@example.com');
+        $body['data']['attributes']['activated'] = $activated;
+        $body['data']['attributes']['personal_org_uuid'] = '22222222-2222-4222-8222-222222222222';
+
+        return $body;
+    }
+
+    it('stores organization and activation for created users and refreshes known users', function () {
+        fakeZhylonIdWithColumns(Http::response(knownUserBody(true), 200));
+
+        $this->artisan('zhylon-id:sync-users')
+            ->expectsOutputToContain('1 user(s) created and linked')
+            ->expectsOutputToContain('Refresh complete. 2 user(s) updated.')
+            ->assertExitCode(0);
+
+        $new = User::where('email', 'new@example.com')->first();
+        $known = User::where('email', 'linked@example.com')->first();
+
+        expect($new->zhylon_org_id)->toBe('22222222-2222-4222-8222-222222222222')
+            ->and((bool) $new->zhylon_activated)->toBeTrue()
+            ->and($known->zhylon_org_id)->toBe('22222222-2222-4222-8222-222222222222')
+            ->and((bool) $known->zhylon_activated)->toBeTrue()
+            // name and email are never touched
+            ->and($known->name)->toBe('Linked Lea');
+
+        // Known users are read with GET, never pushed to sync-users.
+        Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'sync-users')
+            && collect($request['users'])->contains('email', 'linked@example.com'));
+    });
+
+    it('stores the values from the sync-users answer for created users', function () {
+        fakeZhylonIdWithColumns(Http::response(knownUserBody(false), 200));
+
+        $this->artisan('zhylon-id:sync-users', ['--no-refresh' => true])->assertExitCode(0);
+
+        $new = User::where('email', 'new@example.com')->first();
+        expect($new->zhylon_org_id)->toBe('11111111-1111-4111-8111-111111111111')
+            ->and((bool) $new->zhylon_activated)->toBeFalse();
+        Http::assertNotSent(fn (Request $request) => 'GET' === $request->method() && str_contains($request->url(), '/api/internals/users/'));
+    });
+
+    it('does not refresh when no column is configured', function () {
+        config(['zhylonid-service.sync.org_column' => null, 'zhylonid-service.sync.activated_column' => null]);
+        fakeZhylonIdWithColumns(Http::response(knownUserBody(true), 200));
+
+        $this->artisan('zhylon-id:sync-users')->assertExitCode(0);
+
+        Http::assertNotSent(fn (Request $request) => 'GET' === $request->method() && str_contains($request->url(), '/api/internals/users/'));
+        expect(User::where('email', 'linked@example.com')->first()->zhylon_activated)->toBeNull();
+    });
+
+    it('lists users unknown in ZhylonID and leaves them unchanged', function () {
+        fakeZhylonIdWithColumns(lookupNotFound());
+
+        $this->artisan('zhylon-id:sync-users')
+            ->expectsOutputToContain('Unknown in ZhylonID (not changed): 2')
+            ->assertExitCode(0);
+    });
+
+    it('never overwrites stored values with missing ones', function () {
+        User::where('email', 'linked@example.com')->update(['zhylon_org_id' => '33333333-3333-4333-8333-333333333333', 'zhylon_activated' => true]);
+        fakeZhylonIdWithColumns(Http::response(zhylonUserBody('linked@example.com'), 200));
+
+        $this->artisan('zhylon-id:sync-users', ['--no-refresh' => false])->assertExitCode(0);
+
+        $known = User::where('email', 'linked@example.com')->first();
+        expect($known->zhylon_org_id)->toBe('33333333-3333-4333-8333-333333333333')
+            ->and((bool) $known->zhylon_activated)->toBeTrue();
+    });
+
+    it('stops the refresh when ZhylonID becomes unavailable', function () {
+        fakeZhylonIdWithColumns(Http::response([], 503));
+
+        $this->artisan('zhylon-id:sync-users')
+            ->expectsOutputToContain('ZhylonID is unavailable (server_error, HTTP 503). Users refreshed so far were saved.')
+            ->assertExitCode(1);
+    });
+
+    it('only counts the users to refresh in dry-run', function () {
+        fakeZhylonIdWithColumns(Http::response(knownUserBody(true), 200));
+
+        $this->artisan('zhylon-id:sync-users', ['--dry-run' => true])
+            ->expectsOutputToContain('Would refresh zhylon_org_id and zhylon_activated of users with a ZhylonID: 1')
+            ->assertExitCode(0);
+
+        Http::assertNotSent(fn (Request $request) => 'GET' === $request->method() && str_contains($request->url(), '/api/internals/users/'));
+        expect(User::where('email', 'linked@example.com')->first()->zhylon_activated)->toBeNull();
+    });
+});

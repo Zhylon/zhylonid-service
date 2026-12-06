@@ -3,7 +3,7 @@
 namespace Zhylon\ZhylonIdService\Enums;
 
 /**
- * meta.status of POST /api/internals/users/github/resolve (zhylon-id docs/internal-api-github.md).
+ * meta.status of POST /api/internals/users/github/resolve.
  */
 enum GithubResolutionStatus: string
 {
