@@ -5,7 +5,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/), versioni
 
 ## [Unreleased]
 
-## [2.3.0] - 2026-12-05
+## [2.3.0] - 2026-12-06
 
 Registration from an app's own sign-up form, email verification reports and account activation.
 No breaking changes. Needs a ZhylonID release with `POST /api/internals/users`, the
