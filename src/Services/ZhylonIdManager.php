@@ -20,21 +20,28 @@ use Zhylon\ZhylonIdService\Data\GithubResolution;
 use Zhylon\ZhylonIdService\Data\EmailChangeResult;
 use Zhylon\ZhylonIdService\Data\OrganizationMember;
 use Zhylon\ZhylonIdService\Data\PendingEmailChange;
+use Zhylon\ZhylonIdService\Data\RegistrationResult;
+use Zhylon\ZhylonIdService\Enums\RegistrationStatus;
 use Zhylon\ZhylonIdService\Data\ZhylonIdOrganization;
 use Zhylon\ZhylonIdService\Data\OrganizationSyncReport;
 use Zhylon\ZhylonIdService\Data\OrganizationSyncResult;
 use Zhylon\ZhylonIdService\Enums\GithubResolutionStatus;
 use Zhylon\ZhylonIdService\Enums\OrganizationSyncStatus;
+use Zhylon\ZhylonIdService\Enums\ActivationRequestStatus;
+use Zhylon\ZhylonIdService\Enums\VerificationReportStatus;
 use Zhylon\ZhylonIdService\Contracts\ZhylonIdGithubContract;
 use Zhylon\ZhylonIdService\Contracts\ZhylonIdServiceContract;
 use Zhylon\ZhylonIdService\Data\OrganizationSyncMemberResult;
+use Zhylon\ZhylonIdService\Exceptions\EmailUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubUnavailableException;
+use Zhylon\ZhylonIdService\Contracts\ZhylonIdRegistrationContract;
 use Zhylon\ZhylonIdService\Exceptions\GithubTokenInvalidException;
 use Zhylon\ZhylonIdService\Contracts\ZhylonIdOrganizationsContract;
 use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
+use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUserDeletedException;
 use Zhylon\ZhylonIdService\Exceptions\GithubEmailUnverifiedException;
 
-class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsContract, ZhylonIdServiceContract
+class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsContract, ZhylonIdRegistrationContract, ZhylonIdServiceContract
 {
     /** page[size] for list endpoints (ZhylonID maximum). */
     private const PAGE_SIZE = 100;
@@ -134,7 +141,7 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
         $newEmail = $this->assertEmail($newEmail);
 
         try {
-            // Contract: zhylon-id docs/internal-api-email.md (202 Accepted on success).
+            // 202 Accepted on success.
             $response = $this->send(
                 'patch',
                 'api/internals/users/'.rawurlencode($zhylonId).'/email',
@@ -173,7 +180,7 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
         }
 
         try {
-            // Contract: zhylon-id docs/internal-api-github.md. The token goes in the body only,
+            // The token goes in the body only,
             // never in the URL, a log or an exception message.
             $response = $this->send(
                 'post',
@@ -188,6 +195,105 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
         } catch (ZhylonIdUnavailableException $e) {
             return $this->handleFailure($e, 'resolveGithubUser', null);
         }
+    }
+
+    public function registerUser(string $name, string $email): RegistrationResult
+    {
+        $name = trim($name);
+
+        if ('' === $name || mb_strlen($name) > 255) {
+            throw new InvalidArgumentException('A name with 1 to 255 characters is required.');
+        }
+
+        $email = $this->assertEmail($email);
+
+        // Always fail closed (no on_failure): a registration must not continue without ZhylonID.
+        $response = $this->send(
+            'post',
+            'api/internals/users',
+            ['data' => ['type' => 'users', 'attributes' => ['name' => $name, 'email' => $email]]],
+            accept: [409, 422],
+        );
+
+        if (409 === $response->status()) {
+            if ($this->hasErrorCode($response, 'email_unavailable')) {
+                throw new EmailUnavailableException;
+            }
+
+            throw ZhylonIdUnavailableException::unexpectedStatus(409);
+        }
+
+        if (422 === $response->status()) {
+            $this->rejectInvalidDocument($response, 'registration');
+        }
+
+        return $this->parseRegistration($response);
+    }
+
+    public function markEmailVerified(string $zhylonId): ?VerificationReportStatus
+    {
+        $zhylonId = $this->assertZhylonId($zhylonId);
+
+        $response = $this->send(
+            'post',
+            'api/internals/users/'.rawurlencode($zhylonId).'/email-verification',
+            [],
+            accept: [404, 410],
+        );
+
+        if ($this->isNotFound($response)) {
+            return null;
+        }
+
+        if (410 === $response->status()) {
+            if ($this->hasErrorCode($response, 'user_deleted')) {
+                throw new ZhylonIdUserDeletedException;
+            }
+
+            throw ZhylonIdUnavailableException::unexpectedStatus(410);
+        }
+
+        $value = $response->json('meta.status');
+        $status = is_string($value) ? VerificationReportStatus::tryFrom($value) : null;
+
+        if (null === $status || 200 !== $response->status()) {
+            throw ZhylonIdUnavailableException::invalidResponse($response->status());
+        }
+
+        // The user document must be valid, too.
+        $this->parseUser($response);
+
+        return $status;
+    }
+
+    public function requestActivation(string $zhylonId): ?ActivationRequestStatus
+    {
+        $zhylonId = $this->assertZhylonId($zhylonId);
+
+        $response = $this->send(
+            'post',
+            'api/internals/users/'.rawurlencode($zhylonId).'/activation',
+            [],
+            accept: [404, 409],
+        );
+
+        if ($this->isNotFound($response)) {
+            return null;
+        }
+
+        if (409 === $response->status()) {
+            if ($this->hasErrorCode($response, 'already_activated')) {
+                return ActivationRequestStatus::AlreadyActivated;
+            }
+
+            throw ZhylonIdUnavailableException::unexpectedStatus(409);
+        }
+
+        if (202 !== $response->status() || ActivationRequestStatus::Sent->value !== $response->json('meta.status')) {
+            throw ZhylonIdUnavailableException::invalidResponse($response->status());
+        }
+
+        return ActivationRequestStatus::Sent;
     }
 
     public function get(string $endpoint, array $query = []): Response
@@ -503,6 +609,36 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
     }
 
     /**
+     * Strict: meta.status must be known, meta.created must match it and the HTTP status (201 only
+     * for created), and data must be a user for every status except requires_login (null there).
+     *
+     * @throws ZhylonIdUnavailableException
+     */
+    private function parseRegistration(Response $response): RegistrationResult
+    {
+        $value = $response->json('meta.status');
+        $status = is_string($value) ? RegistrationStatus::tryFrom($value) : null;
+        $created = $response->json('meta.created');
+
+        if (null === $status
+            || ! is_bool($created)
+            || $created !== (RegistrationStatus::Created === $status)
+            || $created !== (201 === $response->status())) {
+            throw ZhylonIdUnavailableException::invalidResponse($response->status());
+        }
+
+        if (RegistrationStatus::RequiresLogin === $status) {
+            if (null !== $response->json('data')) {
+                throw ZhylonIdUnavailableException::invalidResponse($response->status());
+            }
+
+            return new RegistrationResult($status, false, null);
+        }
+
+        return new RegistrationResult($status, $created, $this->parseUser($response));
+    }
+
+    /**
      * Parse a JSON:API "users" resource.
      *
      * @throws ZhylonIdUnavailableException
@@ -533,6 +669,8 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
                 : null,
             personalOrgUuid: $this->parseUuid($attributes['personal_org_uuid'] ?? null),
             personalOrgSlug: $this->parseSlug($attributes['personal_org_slug'] ?? null),
+            // Older ZhylonID versions do not send it: null means "unknown", never coerced.
+            activated: is_bool($attributes['activated'] ?? null) ? $attributes['activated'] : null,
         );
     }
 

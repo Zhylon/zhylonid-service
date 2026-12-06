@@ -9,7 +9,7 @@ use Zhylon\ZhylonIdService\Enums\FailureReason;
 /**
  * ZhylonID could not give a trustworthy answer (unreachable, timeout, auth or
  * server error, unparseable response). Callers must not treat this as
- * "user does not exist" — block the action instead (DECISION-011).
+ * "user does not exist" — block the action instead.
  *
  * Messages never contain response bodies, secrets, tokens or email addresses.
  */

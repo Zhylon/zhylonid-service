@@ -10,7 +10,11 @@ namespace Zhylon\ZhylonIdService\Data;
  *
  * $personalOrgUuid is the uuid of the user's personal organization, stable for the life
  * of the user; store it as zhylon_org_id. Null only if ZhylonID does not send it yet.
- * $personalOrgSlug is its slug (owned by ZhylonID, DECISION-034); null if not sent yet.
+ * $personalOrgSlug is its slug (owned by ZhylonID); null if not sent yet.
+ *
+ * $activated is true when the user has an own ZhylonID password or signed in at ZhylonID with
+ * GitHub/Patreon. Apps with their own login send activated users to the ZhylonID login and stop
+ * checking local passwords. Null only if ZhylonID does not send it yet ("unknown", not "false").
  */
 final readonly class ZhylonIdUser
 {
@@ -22,5 +26,6 @@ final readonly class ZhylonIdUser
         public ?PendingEmailChange $pendingEmailChange = null,
         public ?string $personalOrgUuid = null,
         public ?string $personalOrgSlug = null,
+        public ?bool $activated = null,
     ) {}
 }

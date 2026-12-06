@@ -9,11 +9,12 @@
 
 Server-to-server Laravel client for the [ZhylonID](https://id.zhylon.net) identity API.
 Lets any Zhylon-ecosystem product check whether a ZhylonID account already exists for an
-email address, request an email change in ZhylonID, and sync local users against ZhylonID
+email address, register users in ZhylonID from its own sign-up form, report email
+verifications, request an email change in ZhylonID, and sync local users against ZhylonID
 via the `client_credentials` grant.
 
 If ZhylonID cannot give a trustworthy answer, the package **fails closed** by default: it
-throws instead of pretending the user does not exist (DECISION-011). Upgrading from 1.x?
+throws instead of pretending the user does not exist. Upgrading from 1.x?
 See [UPGRADE.md](UPGRADE.md).
 
 This package only talks to ZhylonID's **internal API** (service-to-service). It is not an
@@ -52,6 +53,12 @@ ZHYLONID_SERVICE_CONNECT_TIMEOUT=2      # seconds
 ZHYLONID_SERVICE_USER_MODEL="App\\Models\\User"
 ZHYLONID_SERVICE_ID_COLUMN=zhylon_id
 ZHYLONID_SERVICE_PROVIDER=sitealarm
+ZHYLONID_SERVICE_ORG_COLUMN=            # e.g. zhylon_org_id, empty = off
+ZHYLONID_SERVICE_ACTIVATED_COLUMN=      # e.g. zhylon_activated, empty = off
+
+# Only for the `zhylon-id:push-verifications` command:
+ZHYLONID_SERVICE_VERIFIED_COLUMN=email_verified_at
+ZHYLONID_SERVICE_REPORTED_COLUMN=zhylon_verification_reported_at
 ```
 
 Credentials are issued per product in the ZhylonID admin panel, and the client must be
@@ -64,6 +71,9 @@ allow-listed for the internal routes in ZhylonID. Scopes per call:
 | `changeEmail()`                           | `PATCH /api/internals/users/{zhylon_id}/email` | `internal.write`                         |
 | `getSyncUsers()` / `zhylon-id:sync-users` | `POST /api/internals/providers/sync-users`     | `internal.read` **and** `internal.write` |
 | `resolveGithubUser()`                     | `POST /api/internals/users/github/resolve`     | `internal.write`                         |
+| `registerUser()`                          | `POST /api/internals/users`                    | `internal.write`                         |
+| `markEmailVerified()` / `zhylon-id:push-verifications` | `POST /api/internals/users/{zhylon_id}/email-verification` | `internal.write` |
+| `requestActivation()`                     | `POST /api/internals/users/{zhylon_id}/activation` | `internal.write`                     |
 
 v2 requires a ZhylonID release that includes the lookup and email endpoints.
 
@@ -131,7 +141,7 @@ if (ZhylonIdService::userExists($email)) {
 
 > The package intentionally does **not** ship a Fortify `RegisterController`. Registration
 > flows are app-specific (Fortify, Breeze, custom) — wire `ZhylonIdServiceContract::userExists()`
-> into your own controller as shown above, per the Contract/Provider pattern in TECH_STACK.md.
+> into your own controller as shown above, or use `registerUser()` (below).
 
 ### Looking up a user (`email_verified`)
 
@@ -144,13 +154,20 @@ if ($zhylonUser?->emailVerified) {
 }
 ```
 
-Both return `id`, `name`, `email`, `emailVerified`, `personalOrgUuid`, `personalOrgSlug` and
+Both return `id`, `name`, `email`, `emailVerified`, `activated`, `personalOrgUuid`, `personalOrgSlug` and
 `pendingEmailChange` (`newEmail`, `expiresAt`), and `null` for an unknown user (JSON:API `not_found`). Any other 404, e.g.
 `route_not_found` from a ZhylonID without these routes, counts as a failure.
 `emailVerified` is `true` only when the owner proved the address. Users created or synced
 by a product start unverified, so **only trust `email` for account linking when
 `emailVerified` is `true`**. With `on_failure=allow`, an outage also returns `null`, which
 is the safe answer for linking.
+
+`activated` is `true` when the user has an own ZhylonID password or signed in at ZhylonID with
+GitHub or Patreon. Users created by a product (`registerUser()`, `sync-users`) start with `false`
+and cannot sign in at ZhylonID until they activate. Apps with their own login form use it to
+decide: activated → send the user to the ZhylonID login (OAuth, with `login_hint`) and stop checking
+the local password; not activated → check the local password. `null` means ZhylonID did not send
+the field (older release): treat it as unknown, not as `false`.
 
 ### Changing a user's email
 
@@ -175,7 +192,7 @@ In `block` mode a ZhylonID outage throws `ZhylonIdUnavailableException` instead 
 `InvalidArgumentException`. Users with a `zhylon_id` should see their email as read-only in
 the app.
 
-Details from the ZhylonID side (`docs/internal-api-email.md` in zhylon-id):
+Details from the ZhylonID side:
 
 - Endpoint `PATCH /api/internals/users/{zhylon_id}/email`, scope `internal.write`. The
   `zhylon_id` is accepted with (`h:Xb9kPq`) or without prefix.
@@ -210,6 +227,13 @@ and stays unlinked, like every other conflict.
 
 Requires the configured `zhylonid-service.sync.user_model` to expose `id`, `name`, `email`,
 and the id column.
+
+**Organization and activation columns (optional).** With `sync.org_column` (e.g. `zhylon_org_id`)
+and/or `sync.activated_column` (e.g. `zhylon_activated`, boolean) configured, the command stores the
+personal organization uuid and the activation state for the users it creates, and refreshes both
+for all users that already have a `zhylon_id` (one `getUser()` per user; name and email are never
+changed, a missing value never overwrites a stored one). Users unknown in ZhylonID are listed.
+`--no-refresh` skips the refresh; `--dry-run` only counts. Both columns are off by default.
 
 ### Organizations
 
@@ -267,8 +291,8 @@ Requires a ZhylonID release with the internal organization endpoints and slugs.
 
 ### Sign in with GitHub
 
-Apps with their own registration can offer "Sign in with GitHub" without the ZhylonID redirect
-(DECISION-038). **The app owns the GitHub OAuth flow** (e.g. Socialite) and requests the scope
+Apps with their own registration can offer "Sign in with GitHub" without the ZhylonID redirect.
+**The app owns the GitHub OAuth flow** (e.g. Socialite) and requests the scope
 `user:email`. It passes only the GitHub access token; ZhylonID reads the GitHub ID and the
 verified primary email from GitHub itself and never trusts IDs or emails sent by the app.
 
@@ -326,6 +350,117 @@ public function callback(ZhylonIdGithubContract $zhylonId)
 - The method lives on its own contract `ZhylonIdGithubContract` (same instance, also on the facade),
   so existing implementations and test doubles of `ZhylonIdServiceContract` keep working.
 - Requires a ZhylonID release with the GitHub resolve endpoint and a client with scope `internal.write`.
+
+### Registering users from your own sign-up form
+
+Apps with their own registration form create the ZhylonID user in the same step as the local
+user. The password stays in the app; it is never sent.
+
+```php
+use Zhylon\ZhylonIdService\Contracts\ZhylonIdRegistrationContract;
+use Zhylon\ZhylonIdService\Exceptions\EmailUnavailableException;
+use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
+
+public function store(Request $request, ZhylonIdRegistrationContract $zhylonId)
+{
+    try {
+        $result = $zhylonId->registerUser($request->name, $request->email);
+    } catch (ZhylonIdUnavailableException|EmailUnavailableException) {
+        return back()->withInput()->withErrors(['email' => __('Registration is not possible right now.')]);
+    }
+
+    if ($result->requiresLogin()) {
+        // An activated ZhylonID account exists: no local registration, use the ZhylonID login.
+        return redirect()->route('login.zhylonid', ['login_hint' => $request->email]);
+    }
+
+    // Created or Existing: create the local user (unverified) and send your own verification mail.
+    $user = User::create([
+        'name'          => $request->name,
+        'email'         => $result->user->email,
+        'password'      => Hash::make($request->password),
+        'zhylon_id'     => $result->user->id,
+        'zhylon_org_id' => $result->user->personalOrgUuid,
+    ]);
+}
+```
+
+| `status`        | `created` | `user`         | App does                                                            |
+|-----------------|-----------|----------------|---------------------------------------------------------------------|
+| `Created`       | `true`    | `ZhylonIdUser` | create the local user                                               |
+| `Existing`      | `false`   | `ZhylonIdUser` | create the local user; the account exists but was never activated   |
+| `RequiresLogin` | `false`   | `null`         | no local registration, redirect to the ZhylonID login               |
+
+- `registerUser()` **always fails closed**, regardless of `on_failure`: a registration must not
+  continue without a ZhylonID answer. `ZhylonIdUnavailableException` covers outages, 429 (with
+  `$retryAfter`), invalid answers and a ZhylonID without this endpoint (404 → `unexpected_status`).
+- `EmailUnavailableException` (409 `email_unavailable`): the address still belongs to a deleted
+  account. Show a neutral message.
+- `InvalidArgumentException`: empty or too long name, invalid email, or ZhylonID rejected the input (422).
+
+### Reporting email verifications
+
+When the owner verifies the address in the app (verification step with the local password, or a
+password reset), report it so ZhylonID marks the email as verified:
+
+```php
+use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
+
+try {
+    $zhylonId->markEmailVerified($user->zhylon_id);
+    $user->forceFill(['zhylon_verification_reported_at' => now()])->save();
+} catch (ZhylonIdUnavailableException) {
+    // Keep the local state; zhylon-id:push-verifications sends it tonight.
+}
+```
+
+Returns `VerificationReportStatus::Verified`, `AlreadyVerified` or `Restored`, and `null` for an
+unknown user. `ZhylonIdUserDeletedException` (410) means the user was deleted in ZhylonID. The call
+is idempotent and always fails closed.
+
+#### Nightly push
+
+`zhylon-id:push-verifications` reports every local user with a `zhylon_id`, a set
+`verification.verified_column` (default `email_verified_at`) and an empty
+`verification.reported_column`, and sets the reported column after ZhylonID confirmed it. Unknown
+and deleted users are listed and stay unreported. On an outage or rate limit it stops and the rest
+is sent on the next run. `--dry-run` only counts.
+
+Add the column and schedule the command:
+
+```php
+// migration
+Schema::table('users', function (Blueprint $table) {
+    $table->timestamp('zhylon_verification_reported_at')->nullable();
+});
+
+// routes/console.php
+Schedule::command('zhylon-id:push-verifications')->daily();
+```
+
+### Account activation
+
+Users created by a product have no ZhylonID password yet. Let ZhylonID mail them an activation link:
+
+```php
+use Zhylon\ZhylonIdService\Enums\ActivationRequestStatus;
+
+$status = $zhylonId->requestActivation($user->zhylon_id);
+
+match ($status) {
+    ActivationRequestStatus::Sent             => back()->with('status', __('Check your inbox for the activation link.')),
+    ActivationRequestStatus::AlreadyActivated => redirect()->route('login.zhylonid'),
+    null                                      => abort(404),
+};
+```
+
+The link lets the user choose a ZhylonID password; that activates the account and verifies the
+email. Repeated requests within a short time send no second mail but still answer `Sent`.
+Failures always throw `ZhylonIdUnavailableException` (429 with `$retryAfter`).
+
+`registerUser()`, `markEmailVerified()` and `requestActivation()` live on their own contract
+`ZhylonIdRegistrationContract` (same instance, also on the facade), so existing implementations
+and test doubles of `ZhylonIdServiceContract` keep working.
 
 ## Security
 

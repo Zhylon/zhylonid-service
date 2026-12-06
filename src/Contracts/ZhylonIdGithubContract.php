@@ -9,8 +9,7 @@ use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubEmailUnverifiedException;
 
 /**
- * "Sign in with GitHub" in apps with their own registration (DECISION-038).
- * Contract: zhylon-id docs/internal-api-github.md.
+ * "Sign in with GitHub" in apps with their own registration.
  *
  * A separate interface, so existing implementations and test doubles of
  * ZhylonIdServiceContract keep working.

@@ -2,6 +2,7 @@
 
 namespace Zhylon\ZhylonIdService\Console\Commands;
 
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Collection;
@@ -14,11 +15,16 @@ use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
  *
  * Emails that already exist in ZhylonID are conflicts: they are listed and never
  * linked automatically (linking needs proof of ownership, see zhylon-auth v3.0).
+ *
+ * With sync.org_column / sync.activated_column configured, it stores the personal
+ * organization uuid and the activation state for created users and refreshes both for
+ * users that already have a zhylon_id (one GET per user, never name or email).
  */
 class SyncWithZhylonIdCommand extends Command
 {
     protected $signature = 'zhylon-id:sync-users
-        {--dry-run : Only list accounts that would be created and conflicts. Writes nothing.}';
+        {--dry-run : Only list accounts that would be created and conflicts. Writes nothing.}
+        {--no-refresh : Do not refresh the organization/activation columns of users that already have a zhylon_id.}';
 
     protected $description = 'Create ZhylonID accounts for local users without a ZhylonID. Existing ZhylonID emails are reported as conflicts, never linked.';
 
@@ -40,6 +46,24 @@ class SyncWithZhylonIdCommand extends Command
             return self::FAILURE;
         }
 
+        if ($dryRun) {
+            $this->warn('Dry run — nothing will be written.');
+        }
+
+        $result = $this->createMissing($service, $modelClass, $idColumn, $dryRun);
+
+        if (self::SUCCESS !== $result || $this->option('no-refresh') || [] === $this->refreshColumns()) {
+            return $result;
+        }
+
+        return $this->refreshKnown($service, $modelClass, $idColumn, $dryRun);
+    }
+
+    /**
+     * Creates ZhylonID accounts for users without a zhylon_id (the original sync).
+     */
+    private function createMissing(ZhylonIdServiceContract $service, string $modelClass, string $idColumn, bool $dryRun): int
+    {
         $users = $modelClass::query()
             ->whereNull($idColumn)
             ->select(['id', 'name', 'email'])
@@ -49,10 +73,6 @@ class SyncWithZhylonIdCommand extends Command
             $this->info('No users without a ZhylonID found.');
 
             return self::SUCCESS;
-        }
-
-        if ($dryRun) {
-            $this->warn('Dry run — nothing will be written.');
         }
 
         try {
@@ -119,6 +139,7 @@ class SyncWithZhylonIdCommand extends Command
             }
 
             $user->{$idColumn} = $zhylonUser['id'];
+            $this->fillColumns($user, $zhylonUser['personal_org_uuid'] ?? null, $zhylonUser['activated'] ?? null);
             $user->save();
             $updated++;
         }
@@ -126,6 +147,89 @@ class SyncWithZhylonIdCommand extends Command
         $this->info("Sync complete. {$updated} user(s) created and linked, {$conflicts->count()} conflict(s) skipped.");
 
         return self::SUCCESS;
+    }
+
+    /**
+     * Refreshes the configured columns of users that already have a zhylon_id via getUser().
+     * Not via sync-users: pushing known emails could create a second account if the local
+     * email differs from ZhylonID's.
+     */
+    private function refreshKnown(ZhylonIdServiceContract $service, string $modelClass, string $idColumn, bool $dryRun): int
+    {
+        $query = $modelClass::query()->whereNotNull($idColumn);
+
+        if ($dryRun) {
+            $this->info('Would refresh '.implode(' and ', $this->refreshColumns()).' of users with a ZhylonID: '.$query->count());
+
+            return self::SUCCESS;
+        }
+
+        $refreshed = 0;
+        $unknown = collect();
+
+        try {
+            $query->select(['id', $idColumn, ...$this->refreshColumns()])
+                ->chunkById(200, function (Collection $users) use ($service, $idColumn, &$refreshed, $unknown) {
+                    foreach ($users as $user) {
+                        $zhylonUser = $service->getUser((string) $user->{$idColumn});
+
+                        if (null === $zhylonUser) {
+                            $unknown->push($user);
+
+                            continue;
+                        }
+
+                        $this->fillColumns($user, $zhylonUser->personalOrgUuid, $zhylonUser->activated);
+
+                        if ($user->isDirty()) {
+                            $user->save();
+                            $refreshed++;
+                        }
+                    }
+                });
+        } catch (ZhylonIdUnavailableException $e) {
+            $this->warn("Refreshed before the failure: {$refreshed} user(s).");
+
+            return $this->unavailable($e, 'Users refreshed so far were saved.');
+        }
+
+        if ($unknown->isNotEmpty()) {
+            $this->warn('Unknown in ZhylonID (not changed): '.$unknown->count());
+            $this->table(['ID', 'ZhylonID'], $unknown->map(fn ($user) => [$user->getKey(), $user->{$idColumn}])->all());
+        }
+
+        $this->info("Refresh complete. {$refreshed} user(s) updated.");
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * @return array<int, string> The configured refresh columns.
+     */
+    private function refreshColumns(): array
+    {
+        return array_values(array_filter([
+            config('zhylonid-service.sync.org_column'),
+            config('zhylonid-service.sync.activated_column'),
+        ], fn ($column) => is_string($column) && '' !== $column));
+    }
+
+    /**
+     * Writes only configured columns and only valid values: a missing uuid or activation
+     * state (older ZhylonID) never overwrites a stored value.
+     */
+    private function fillColumns(object $user, mixed $orgUuid, mixed $activated): void
+    {
+        $orgColumn = config('zhylonid-service.sync.org_column');
+        $activatedColumn = config('zhylonid-service.sync.activated_column');
+
+        if (is_string($orgColumn) && '' !== $orgColumn && is_string($orgUuid) && Str::isUuid($orgUuid)) {
+            $user->{$orgColumn} = strtolower($orgUuid);
+        }
+
+        if (is_string($activatedColumn) && '' !== $activatedColumn && is_bool($activated)) {
+            $user->{$activatedColumn} = $activated;
+        }
     }
 
     /**
@@ -179,11 +283,11 @@ class SyncWithZhylonIdCommand extends Command
         ])->all());
     }
 
-    private function unavailable(ZhylonIdUnavailableException $e): int
+    private function unavailable(ZhylonIdUnavailableException $e, string $written = 'Nothing was written.'): int
     {
         $status = null === $e->status ? '' : ", HTTP {$e->status}";
 
-        $this->error("ZhylonID is unavailable ({$e->reason->value}{$status}). Nothing was written.");
+        $this->error("ZhylonID is unavailable ({$e->reason->value}{$status}). {$written}");
 
         return self::FAILURE;
     }
