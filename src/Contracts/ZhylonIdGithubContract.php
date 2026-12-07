@@ -3,6 +3,7 @@
 namespace Zhylon\ZhylonIdService\Contracts;
 
 use Zhylon\ZhylonIdService\Data\GithubResolution;
+use Zhylon\ZhylonIdService\Exceptions\EmailUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubTokenInvalidException;
 use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
@@ -28,6 +29,7 @@ interface ZhylonIdGithubContract
      * @throws GithubTokenInvalidException The token is invalid, expired or lacks user:email.
      * @throws GithubEmailUnverifiedException The GitHub account has no verified primary email.
      * @throws GithubUnavailableException GitHub is unavailable or rate limited.
+     * @throws EmailUnavailableException The GitHub email belongs to a deleted account (409, regardless of on_failure).
      * @throws ZhylonIdUnavailableException ZhylonID gave no trustworthy answer (on_failure=block).
      * @throws \InvalidArgumentException The token is empty.
      *

@@ -13,6 +13,7 @@ use Zhylon\ZhylonIdService\Enums\GithubResolutionStatus;
 use Zhylon\ZhylonIdService\Contracts\ZhylonIdGithubContract;
 use Zhylon\ZhylonIdService\Contracts\ZhylonIdServiceContract;
 use Zhylon\ZhylonIdService\Exceptions\GithubResolveException;
+use Zhylon\ZhylonIdService\Exceptions\EmailUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubTokenInvalidException;
 use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
@@ -146,6 +147,20 @@ it('throws the GitHub exceptions with on_failure=allow too', function (Closure $
     expect(fn () => resolveGithub())->toThrow($exception);
 })->with('github errors');
 
+it('throws EmailUnavailableException for 409 email_unavailable, with on_failure=allow too', function (string $mode) {
+    config(['zhylonid-service.on_failure' => $mode]);
+    Http::fake(fakeToken() + githubError(409, 'email_unavailable'));
+
+    try {
+        resolveGithub();
+        $this->fail('Expected EmailUnavailableException.');
+    } catch (EmailUnavailableException $e) {
+        expect($e)->not->toBeInstanceOf(ZhylonIdUnavailableException::class)
+            ->and($e->errorCode())->toBe('email_unavailable')
+            ->and($e->getMessage())->not->toContain(GITHUB_TOKEN);
+    }
+})->with(['block', 'allow']);
+
 dataset('github resolve failures', [
     'connection error'                     => [fn () => [GITHUB_RESOLVE_URL => Http::failedConnection()], FailureReason::ConnectionFailed, null],
     'timeout'                              => [fn () => [GITHUB_RESOLVE_URL => Http::failedConnection('cURL error 28: Operation timed out after 5001 milliseconds')], FailureReason::Timeout, null],
@@ -155,6 +170,7 @@ dataset('github resolve failures', [
     '500'                                  => [fn () => [GITHUB_RESOLVE_URL => Http::response('SENSITIVE-BODY-MARKER', 500)], FailureReason::ServerError, 500],
     '503 without github_unavailable'       => [fn () => [GITHUB_RESOLVE_URL => Http::response('<html>Maintenance', 503)], FailureReason::ServerError, 503],
     '404 route_not_found (older ZhylonID)' => [fn () => [GITHUB_RESOLVE_URL => Http::response(['errors' => [['code' => 'route_not_found']]], 404)], FailureReason::UnexpectedStatus, 404],
+    '409 without email_unavailable'        => [fn () => githubError(409, 'something_new'), FailureReason::UnexpectedStatus, 409],
     '422 validation_error'                 => [fn () => githubError(422, 'validation_error'), FailureReason::UnexpectedStatus, 422],
     '422 unknown code'                     => [fn () => githubError(422, 'something_new'), FailureReason::UnexpectedStatus, 422],
     '422 without errors'                   => [fn () => [GITHUB_RESOLVE_URL => Http::response('<html>', 422)], FailureReason::UnexpectedStatus, 422],

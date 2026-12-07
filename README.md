@@ -299,6 +299,7 @@ verified primary email from GitHub itself and never trusts IDs or emails sent by
 ```php
 use Laravel\Socialite\Facades\Socialite;
 use Zhylon\ZhylonIdService\Contracts\ZhylonIdGithubContract;
+use Zhylon\ZhylonIdService\Exceptions\EmailUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubUnavailableException;
 use Zhylon\ZhylonIdService\Exceptions\GithubTokenInvalidException;
 use Zhylon\ZhylonIdService\Exceptions\ZhylonIdUnavailableException;
@@ -316,6 +317,8 @@ public function callback(ZhylonIdGithubContract $zhylonId)
         return redirect()->route('register')->withErrors(['github' => __('Please verify your email at GitHub or register with email.')]);
     } catch (GithubTokenInvalidException) {
         return redirect()->route('login')->withErrors(['github' => __('GitHub sign-in failed. Please try again.')]);
+    } catch (EmailUnavailableException) {
+        return redirect()->route('login')->withErrors(['github' => __('Sign-in with this GitHub account is not possible.')]);
     } catch (GithubUnavailableException|ZhylonIdUnavailableException) {
         return redirect()->route('login')->withErrors(['github' => __('GitHub sign-in is not possible right now. Please try again later.')]);
     }

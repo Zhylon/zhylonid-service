@@ -5,6 +5,14 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/), versioni
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-07
+
+### Fixed
+- `resolveGithubUser()`: 409 `email_unavailable` (the GitHub email belongs to a deleted, verified
+  account) now throws `EmailUnavailableException`, like `registerUser()`, regardless of
+  `on_failure`. Before, it failed as `unexpected_status` (409) and returned `null` with
+  `on_failure=allow`. A 409 with another code still fails as `unexpected_status`.
+
 ## [2.3.0] - 2026-12-06
 
 Registration from an app's own sign-up form, email verification reports and account activation.

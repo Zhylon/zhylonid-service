@@ -186,7 +186,7 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
                 'post',
                 'api/internals/users/github/resolve',
                 ['data' => ['type' => 'github-resolutions', 'attributes' => ['access_token' => $githubAccessToken]]],
-                accept: [422, 503],
+                accept: [409, 422, 503],
             );
 
             $this->rejectGithubResolution($response);
@@ -557,6 +557,14 @@ class ZhylonIdManager implements ZhylonIdGithubContract, ZhylonIdOrganizationsCo
     private function rejectGithubResolution(Response $response): void
     {
         $status = $response->status();
+
+        if (409 === $status) {
+            if ($this->hasErrorCode($response, 'email_unavailable')) {
+                throw new EmailUnavailableException;
+            }
+
+            throw ZhylonIdUnavailableException::unexpectedStatus(409);
+        }
 
         if (422 === $status) {
             if ($this->hasErrorCode($response, 'github_token_invalid')) {
